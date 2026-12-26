@@ -1,3 +1,4 @@
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -67,6 +68,24 @@ class OllamaClientTests(unittest.TestCase):
 
         self.assertNotIn(secret, str(caught.exception))
         self.assertNotIn("private image notes", str(caught.exception))
+
+    def test_analyze_image_rejects_malformed_chat_envelopes_without_echoing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "sample.png"
+            image.write_bytes(b"\x89PNG\r\n\x1a\n")
+            for body in (
+                b'null',
+                b'["private data"]',
+                b'{"message": null}',
+                b'{"message": ["private data"]}',
+                b'{"message": {"content": 1}}',
+            ):
+                with self.subTest(body=body), patch(
+                    "griosai.ollama_client.urllib.request.urlopen", return_value=io.BytesIO(body)
+                ):
+                    with self.assertRaises(OllamaError) as caught:
+                        analyze_image(image, model="local", ollama_url="http://127.0.0.1:11434")
+                    self.assertNotIn("private data", str(caught.exception))
 
     def test_analyze_image_malformed_response_error_does_not_echo_response_body(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

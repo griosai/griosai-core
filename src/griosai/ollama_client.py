@@ -57,7 +57,8 @@ def analyze_image(
         ],
     }
     response = _post_json(ollama_chat_url(ollama_url), payload, timeout_seconds)
-    content = response.get("message", {}).get("content")
+    message = response.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str):
         raise OllamaError("Ollama response did not include message.content")
 
@@ -84,11 +85,14 @@ def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int) -> dict[
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
-            return json.loads(response.read().decode("utf-8"))
+            result = json.loads(response.read().decode("utf-8"))
     except urllib.error.URLError as exc:
         raise OllamaError(f"Could not reach local Ollama at {url}: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise OllamaError(f"Ollama returned invalid JSON from {url}") from exc
+    if not isinstance(result, dict):
+        raise OllamaError("Ollama response must be a JSON object")
+    return result
 
 
 def _parse_model_json(content: str) -> dict[str, Any]:
