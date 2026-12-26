@@ -23,6 +23,40 @@ from griosai.vault_archive import (
 
 
 class VaultArchiveTests(unittest.TestCase):
+    def test_overwrite_restore_refuses_destination_aliases_before_or_after_preflight(self) -> None:
+        for parent in (False, True):
+            for late in (False, True):
+                with self.subTest(parent=parent, late=late), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    archive = backup_vault(_sample_vault(root / "source"), output_path=root / "copy.zip")
+                    vault = ensure_vault(root / "destination")
+                    notes = vault / "notes"
+                    journal = vault / "journal"
+                    journal.mkdir()
+                    original = journal / "daily.md"
+                    original.write_bytes(b"independent entry")
+
+                    def make_alias():
+                        if parent:
+                            notes.rename(vault / "unused")
+                            notes.symlink_to(journal, target_is_directory=True)
+                        else:
+                            (notes / "daily.md").symlink_to(original)
+
+                    verify = vault_archive._verify_contents
+
+                    def checked(handle, records):
+                        verify(handle, records)
+                        if late:
+                            make_alias()
+
+                    if not late:
+                        make_alias()
+                    with patch.object(vault_archive, "_verify_contents", checked):
+                        with self.assertRaisesRegex(VaultArchiveError, "symlink"):
+                            restore_vault(archive.archive_path, vault_dir=vault, overwrite=True)
+                    self.assertEqual(original.read_bytes(), b"independent entry")
+
     def test_new_backup_never_publishes_early_or_removes_a_competing_file(self) -> None:
         for valid in (False, True):
             with self.subTest(valid=valid), tempfile.TemporaryDirectory() as tmp:

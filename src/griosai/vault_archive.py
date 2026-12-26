@@ -162,7 +162,7 @@ def restore_vault(
             overwritten = 0
             total_bytes = 0
             for record in file_records:
-                target = safe_child(vault, *_posix_parts(record["path"]))
+                target = _restore_target(vault, record["path"])
                 if target.exists():
                     overwritten += 1
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -171,7 +171,7 @@ def restore_vault(
                 digest = hashlib.sha256(data).hexdigest()
                 if digest != record["sha256"]:
                     raise VaultArchiveError(f"Backup digest mismatch for {record['path']}")
-                _atomic_write(target, data, overwrite=overwrite)
+                _atomic_write(_restore_target(vault, record["path"]), data, overwrite=overwrite)
                 total_bytes += len(data)
     except zipfile.BadZipFile as exc:
         raise VaultArchiveError("Backup archive is not a valid zip file") from exc
@@ -350,6 +350,22 @@ def _validate_archive(
     return records
 
 
+def _restore_target(vault: Path, name: str) -> Path:
+    # safe_child resolves links. Inspect the original components first, including
+    # a leaf pointing to a different file inside this same vault.
+    parts = _posix_parts(name)
+    target = vault
+    for index, part in enumerate(parts):
+        target = target / part
+        if target.is_symlink():
+            raise VaultArchiveError(f"Restore target is a symlink: {target}")
+        if index < len(parts) - 1 and target.exists() and not target.is_dir():
+            raise VaultArchiveError(f"Restore parent is not a directory: {target}")
+    if safe_child(vault, *parts) != target:
+        raise VaultArchiveError(f"Restore target changed while resolving: {target}")
+    return target
+
+
 def _preflight_restore(
     vault: Path,
     records: list[dict[str, Any]],
@@ -357,9 +373,7 @@ def _preflight_restore(
     overwrite: bool,
 ) -> None:
     for record in records:
-        target = safe_child(vault, *_posix_parts(record["path"]))
-        if target.is_symlink():
-            raise VaultArchiveError(f"Restore target is a symlink: {target}")
+        target = _restore_target(vault, record["path"])
         if target.exists() and not target.is_file():
             raise VaultArchiveError(f"Restore target is not a regular file: {target}")
         if target.exists() and not overwrite:
