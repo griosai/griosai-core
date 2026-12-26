@@ -86,17 +86,23 @@ def backup_vault(
     manifest = _manifest(vault, files=files, skipped=skipped)
 
     destination.parent.mkdir(parents=True, exist_ok=True)
-    mode = "w" if overwrite else "x"
+    # A note can change between inventory and compression. Keep an existing
+    # backup untouched until its replacement passes the normal reader checks.
+    output = (
+        tempfile.NamedTemporaryFile(prefix=".griosai-", suffix=".tmp", dir=destination.parent, delete=False)
+        if overwrite else destination.open("xb")
+    )
+    written = Path(output.name)
     try:
-        with zipfile.ZipFile(destination, mode=mode, compression=zipfile.ZIP_DEFLATED) as archive:
+        with output, zipfile.ZipFile(output, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(BACKUP_MANIFEST, json.dumps(manifest, indent=2, sort_keys=True))
             for item in files:
                 archive.write(item["path"], arcname=item["archive_path"])
-    except FileExistsError:
-        raise
-    except Exception:
-        if not overwrite and destination.exists():
-            destination.unlink(missing_ok=True)
+        verify_backup(written)
+        if overwrite:
+            os.replace(written, destination)
+    except BaseException:
+        written.unlink(missing_ok=True)
         raise
 
     return BackupResult(
@@ -116,14 +122,7 @@ def verify_backup(archive_path: Path) -> VerifyResult:
         with zipfile.ZipFile(archive_file, mode="r") as archive:
             manifest = _read_manifest(archive)
             file_records = _validate_archive(archive, manifest)
-            total_bytes = 0
-            for record in file_records:
-                with archive.open(record["path"], mode="r") as source:
-                    data = source.read()
-                digest = hashlib.sha256(data).hexdigest()
-                if digest != record["sha256"]:
-                    raise VaultArchiveError(f"Backup digest mismatch for {record['path']}")
-                total_bytes += len(data)
+            _verify_contents(archive, file_records)
     except zipfile.BadZipFile as exc:
         raise VaultArchiveError("Backup archive is not a valid zip file") from exc
 
@@ -131,9 +130,17 @@ def verify_backup(archive_path: Path) -> VerifyResult:
     return VerifyResult(
         archive_path=archive_file,
         file_count=len(file_records),
-        total_bytes=total_bytes,
+        total_bytes=sum(record["size"] for record in file_records),
         skipped_count=len(skipped) if isinstance(skipped, list) else 0,
     )
+
+
+def _verify_contents(archive: zipfile.ZipFile, records: list[dict[str, Any]]) -> None:
+    for record in records:
+        with archive.open(record["path"], mode="r") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        if digest != record["sha256"]:
+            raise VaultArchiveError(f"Backup digest mismatch for {record['path']}")
 
 
 def restore_vault(
@@ -152,6 +159,9 @@ def restore_vault(
             manifest = _read_manifest(archive)
             file_records = _validate_archive(archive, manifest)
             _preflight_restore(vault, file_records, overwrite=overwrite)
+            # Check the last member before touching the first. Recheck the
+            # actual bytes at write time too, in case the archive changes.
+            _verify_contents(archive, file_records)
 
             overwritten = 0
             total_bytes = 0
@@ -286,6 +296,8 @@ def _validate_archive(
     expected_paths: set[str] = set()
     total_bytes = 0
     infos = {info.filename: info for info in archive.infolist()}
+    if len(infos) != len(archive.infolist()):
+        raise VaultArchiveError("Backup archive contains duplicate entries")
 
     for info in archive.infolist():
         name = info.filename.rstrip("/")

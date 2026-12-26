@@ -16,6 +16,11 @@ If `--output` is a directory, GriosAI writes a timestamped
 exists, the command allocates a unique filename unless `--overwrite` is set.
 The output archive must be outside the selected vault.
 
+Backup verifies the finished archive before reporting success. If a file
+changed between hashing and copying, retry once editing has stopped.
+With `--overwrite`, the previous archive stays in place until its replacement
+passes verification.
+
 The archive includes files under the standard vault directories:
 
 - `notes/`
@@ -59,10 +64,14 @@ During restore, GriosAI verifies:
 - the backup manifest schema
 - every file path is relative and inside the expected vault layout
 - no zip entry is a symlink
-- no unexpected zip entries exist
+- no duplicate or unexpected zip entries exist
 - every file size matches the manifest
 - every file SHA-256 digest matches the manifest
 - existing files are not replaced unless `--overwrite` is set
+
+Restore checks every file digest before writing the first file, then checks
+each file again as it writes. A disk error during writing can still interrupt
+the restore after some files have been written.
 
 `griosai verify-backup` performs the archive and digest checks without writing
 to a vault.

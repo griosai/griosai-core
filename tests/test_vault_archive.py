@@ -7,6 +7,7 @@ import unittest
 import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from griosai.brain import ensure_vault
 from griosai.cli import main
@@ -21,6 +22,72 @@ from griosai.vault_archive import (
 
 
 class VaultArchiveTests(unittest.TestCase):
+    def test_backup_detects_same_size_edit_and_preserves_previous_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault = _sample_vault(root / "vault")
+            destination = root / "last-good.zip"
+            backup_vault(vault, output_path=destination)
+            previous = destination.read_bytes()
+            original_write = zipfile.ZipFile.write
+
+            def edit_before_copy(handle, filename, *, arcname):
+                if arcname == "notes/daily.md":
+                    Path(filename).write_bytes(b"# Later\n")
+                return original_write(handle, filename, arcname=arcname)
+
+            for overwrite in (False, True):
+                with self.subTest(overwrite=overwrite):
+                    (vault / "notes" / "daily.md").write_bytes(b"# Daily\n")
+                    output = destination if overwrite else root / "new.zip"
+                    with patch.object(zipfile.ZipFile, "write", edit_before_copy):
+                        with self.assertRaisesRegex(VaultArchiveError, "digest mismatch"):
+                            backup_vault(vault, output_path=output, overwrite=overwrite)
+                    self.assertEqual(destination.read_bytes(), previous)
+                    self.assertTrue(verify_backup(destination).ok)
+                    self.assertEqual(set(root.iterdir()), {vault, destination})
+
+            backup_vault(vault, output_path=destination, overwrite=True)
+            self.assertTrue(verify_backup(destination).ok)
+            with zipfile.ZipFile(destination) as handle:
+                self.assertEqual(handle.read("notes/daily.md"), b"# Later\n")
+
+    def test_archive_with_repeated_manifest_or_member_is_ambiguous(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = _sample_vault(root / "source")
+            for member in (BACKUP_MANIFEST, "notes/daily.md"):
+                with self.subTest(member=member):
+                    archive = backup_vault(source, output_path=root / "copy.zip").archive_path
+                    with zipfile.ZipFile(archive, "a") as handle:
+                        body = handle.read(member)
+                        with self.assertWarns(UserWarning):
+                            handle.writestr(member, body)
+                    with self.assertRaisesRegex(VaultArchiveError, "duplicate"):
+                        verify_backup(archive)
+                    with self.assertRaisesRegex(VaultArchiveError, "duplicate"):
+                        restore_vault(archive, vault_dir=root / "restored")
+
+    def test_restore_checks_the_last_digest_before_writing_the_first_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault = _sample_vault(root / "vault")
+            existing = vault / "notes" / "daily.md"
+            new = vault / "notes" / "new.md"
+            archive = root / "changed.zip"
+            records = [
+                {"path": path, "size": 4, "sha256": hashlib.sha256(b"text").hexdigest()}
+                for path in ("notes/daily.md", "notes/new.md", "notes/last.md")
+            ]
+            with zipfile.ZipFile(archive, "w") as handle:
+                handle.writestr(BACKUP_MANIFEST, json.dumps({"schema": BACKUP_SCHEMA, "files": records}))
+                for record in records:
+                    handle.writestr(record["path"], b"oops" if record is records[-1] else b"text")
+            with self.assertRaisesRegex(VaultArchiveError, "digest mismatch"):
+                restore_vault(archive, vault_dir=vault, overwrite=True)
+            self.assertEqual(existing.read_bytes(), b"# Daily\n")
+            self.assertFalse(new.exists())
+
     def test_backup_and_restore_round_trip_without_absolute_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
