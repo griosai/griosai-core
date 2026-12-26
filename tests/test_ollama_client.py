@@ -1,3 +1,4 @@
+import http.client
 import io
 import tempfile
 import unittest
@@ -74,6 +75,7 @@ class OllamaClientTests(unittest.TestCase):
             image = Path(tmp) / "sample.png"
             image.write_bytes(b"\x89PNG\r\n\x1a\n")
             for body in (
+                b'{"message":"\xffprivate data"}',
                 b'null',
                 b'["private data"]',
                 b'{"message": null}',
@@ -83,6 +85,20 @@ class OllamaClientTests(unittest.TestCase):
                 with self.subTest(body=body), patch(
                     "griosai.ollama_client.urllib.request.urlopen", return_value=io.BytesIO(body)
                 ):
+                    with self.assertRaises(OllamaError) as caught:
+                        analyze_image(image, model="local", ollama_url="http://127.0.0.1:11434")
+                    self.assertNotIn("private data", str(caught.exception))
+
+    def test_interrupted_response_is_an_upstream_error_without_echoing_details(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "sample.png"
+            image.write_bytes(b"\x89PNG\r\n\x1a\n")
+            for error in (http.client.IncompleteRead(b"private data"), TimeoutError("private data"),
+                          ConnectionResetError("private data"), http.client.BadStatusLine("private data")):
+                with self.subTest(kind=type(error).__name__), patch(
+                    "griosai.ollama_client.urllib.request.urlopen"
+                ) as opened:
+                    opened.return_value.__enter__.return_value.read.side_effect = error
                     with self.assertRaises(OllamaError) as caught:
                         analyze_image(image, model="local", ollama_url="http://127.0.0.1:11434")
                     self.assertNotIn("private data", str(caught.exception))

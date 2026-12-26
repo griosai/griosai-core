@@ -171,6 +171,23 @@ class ServerTests(unittest.TestCase):
             for directory in ("notes", "dashboards", "lineage"):
                 self.assertEqual(list((vault / directory).iterdir()), [])
 
+    def test_interrupted_model_response_is_bad_gateway_without_partial_writes(self) -> None:
+        with running_server() as server:
+            vault = Path(server.griosai_vault_dir)
+            image = vault / "images" / "sample.png"
+            image.write_bytes(b"\x89PNG\r\n\x1a\n")
+            with patch("griosai.ollama_client.urllib.request.urlopen") as opened:
+                opened.return_value.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"private data")
+                response = request(
+                    server, "POST", "/api/analyze-image",
+                    body=json.dumps({"image_path": str(image)}).encode("utf-8"),
+                    headers={"Authorization": "Bearer test-token", "Content-Type": "application/json"},
+                )
+            self.assertEqual(response.status, 502)
+            self.assertNotIn(b"private data", response.read())
+            for directory in ("notes", "dashboards", "lineage"):
+                self.assertEqual(list((vault / directory).iterdir()), [])
+
     def test_post_analyze_image_missing_file_does_not_disclose_path(self) -> None:
         with running_server() as server:
             vault = Path(server.griosai_vault_dir)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -88,6 +89,10 @@ def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int) -> dict[
             result = json.loads(response.read().decode("utf-8"))
     except urllib.error.URLError as exc:
         raise OllamaError(f"Could not reach local Ollama at {url}: {exc}") from exc
+    except (http.client.HTTPException, OSError) as exc:
+        raise OllamaError("Could not read the response from local Ollama") from exc
+    except UnicodeDecodeError as exc:
+        raise OllamaError("Ollama returned invalid UTF-8") from exc
     except json.JSONDecodeError as exc:
         raise OllamaError(f"Ollama returned invalid JSON from {url}") from exc
     if not isinstance(result, dict):
