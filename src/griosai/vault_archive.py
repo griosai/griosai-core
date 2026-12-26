@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import tempfile
+import unicodedata
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -88,10 +89,7 @@ def backup_vault(
     destination.parent.mkdir(parents=True, exist_ok=True)
     # A note can change between inventory and compression. Keep an existing
     # backup untouched until its replacement passes the normal reader checks.
-    output = (
-        tempfile.NamedTemporaryFile(prefix=".griosai-", suffix=".tmp", dir=destination.parent, delete=False)
-        if overwrite else destination.open("xb")
-    )
+    output = tempfile.NamedTemporaryFile(prefix=".griosai-", suffix=".tmp", dir=destination.parent, delete=False)
     written = Path(output.name)
     try:
         with output, zipfile.ZipFile(output, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -99,11 +97,9 @@ def backup_vault(
             for item in files:
                 archive.write(item["path"], arcname=item["archive_path"])
         verify_backup(written)
-        if overwrite:
-            os.replace(written, destination)
-    except BaseException:
+        _publish(written, destination, overwrite=overwrite)
+    finally:
         written.unlink(missing_ok=True)
-        raise
 
     return BackupResult(
         archive_path=destination,
@@ -175,7 +171,7 @@ def restore_vault(
                 digest = hashlib.sha256(data).hexdigest()
                 if digest != record["sha256"]:
                     raise VaultArchiveError(f"Backup digest mismatch for {record['path']}")
-                _atomic_write(target, data)
+                _atomic_write(target, data, overwrite=overwrite)
                 total_bytes += len(data)
     except zipfile.BadZipFile as exc:
         raise VaultArchiveError("Backup archive is not a valid zip file") from exc
@@ -300,7 +296,7 @@ def _validate_archive(
         raise VaultArchiveError("Backup archive contains duplicate entries")
 
     for info in archive.infolist():
-        name = info.filename.rstrip("/")
+        name = info.filename.removesuffix("/")
         if name == BACKUP_MANIFEST:
             continue
         _validate_archive_path(name)
@@ -335,6 +331,14 @@ def _validate_archive(
             raise VaultArchiveError(f"Backup digest is invalid for {path}")
         records.append({"path": path, "size": size, "sha256": digest})
 
+    # A portable vault must also restore to a case- and normalization-insensitive filesystem.
+    destinations = {unicodedata.normalize("NFC", name.casefold()) for name in expected_paths}
+    if len(destinations) != len(expected_paths):
+        raise VaultArchiveError("Backup file paths collide after case or Unicode normalization")
+    for name in destinations:
+        if any(parent.as_posix() in destinations for parent in PurePosixPath(name).parents):
+            raise VaultArchiveError("Backup file path is also needed as a directory")
+
     allowed_paths = expected_paths | {BACKUP_MANIFEST}
     unexpected = [
         info.filename
@@ -367,7 +371,7 @@ def _validate_archive_path(value: str) -> None:
     parts = path.parts
     if not value or path.is_absolute() or "\\" in value or ":" in value:
         raise VaultArchiveError(f"Backup path is not relative and portable: {value}")
-    if any(part in {"", ".", ".."} for part in parts):
+    if not parts or value != path.as_posix() or ".." in parts:
         raise VaultArchiveError(f"Backup path contains unsafe segments: {value}")
     if parts[0] not in VAULT_DIRS:
         raise VaultArchiveError(f"Backup path is outside the vault layout: {value}")
@@ -393,7 +397,15 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
+def _publish(staged: Path, destination: Path, *, overwrite: bool) -> None:
+    if overwrite:
+        os.replace(staged, destination)
+    else:
+        # Both paths are siblings. A hard link publishes the complete file only if the name is still free.
+        os.link(staged, destination)
+
+
+def _atomic_write(path: Path, data: bytes, *, overwrite: bool) -> None:
     temp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -404,11 +416,10 @@ def _atomic_write(path: Path, data: bytes) -> None:
         ) as handle:
             temp_path = Path(handle.name)
             handle.write(data)
-        os.replace(temp_path, path)
-    except Exception:
+        _publish(temp_path, path, overwrite=overwrite)
+    finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
-        raise
 
 
 def _zipinfo_is_symlink(info: zipfile.ZipInfo) -> bool:

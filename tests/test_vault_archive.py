@@ -9,6 +9,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from griosai import vault_archive
 from griosai.brain import ensure_vault
 from griosai.cli import main
 from griosai.vault_archive import (
@@ -22,6 +23,71 @@ from griosai.vault_archive import (
 
 
 class VaultArchiveTests(unittest.TestCase):
+    def test_new_backup_never_publishes_early_or_removes_a_competing_file(self) -> None:
+        for valid in (False, True):
+            with self.subTest(valid=valid), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                source = _sample_vault(root / "source")
+                target = root / "backup.zip"
+                visible = []
+
+                def concurrent_backup(staged):
+                    visible.append(target.exists())
+                    result = verify_backup(staged)
+                    other = root / "other.zip"
+                    other.write_bytes(b"independent")
+                    os.replace(other, target)
+                    if not valid:
+                        raise VaultArchiveError("fixture verification failed")
+                    return result
+
+                with patch.object(vault_archive, "verify_backup", concurrent_backup):
+                    with self.assertRaises(FileExistsError if valid else VaultArchiveError):
+                        backup_vault(source, output_path=target)
+                self.assertEqual(target.read_bytes(), b"independent")
+                self.assertEqual(visible, [False])
+                self.assertEqual(set(root.iterdir()), {source, target})
+
+    def test_restore_never_overwrites_a_file_created_after_preflight(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = backup_vault(_sample_vault(root / "source"), output_path=root / "copy.zip")
+            vault = ensure_vault(root / "destination")
+            target = vault / "notes" / "daily.md"
+            verify = vault_archive._verify_contents
+
+            def concurrent_edit(handle, records):
+                verify(handle, records)
+                target.write_bytes(b"newer note")
+
+            with patch.object(vault_archive, "_verify_contents", concurrent_edit):
+                with self.assertRaises(FileExistsError):
+                    restore_vault(archive.archive_path, vault_dir=vault)
+            self.assertEqual(target.read_bytes(), b"newer note")
+            self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_restore_rejects_ambiguous_paths_before_writing_even_with_overwrite(self) -> None:
+        for paths in [
+            (".",), ("notes//daily.md",), ("notes/./daily.md",),
+            ("notes/file.md", "notes/FILE.md"), ("notes/café.md", "notes/cafe\u0301.md"),
+            ("notes/folder", "notes/FOLDER/nested.md"),
+        ]:
+            with self.subTest(paths=paths), tempfile.TemporaryDirectory() as tmp:
+                vault = _sample_vault(Path(tmp) / "vault")
+                archive = Path(tmp) / "conflict.zip"
+                records = [{"path": name, "size": 1, "sha256": hashlib.sha256(b"x").hexdigest()}
+                           for name in ("notes/first.md", *paths)]
+                with zipfile.ZipFile(archive, "w") as handle:
+                    handle.writestr(BACKUP_MANIFEST, json.dumps({"schema": BACKUP_SCHEMA, "files": records}))
+                    for row in records:
+                        handle.writestr(row["path"], b"x")
+                with self.assertRaises(VaultArchiveError):
+                    restore_vault(archive, vault_dir=vault, overwrite=True)
+                self.assertFalse((vault / "notes" / "first.md").exists())
+                self.assertEqual((vault / "notes" / "daily.md").read_bytes(), b"# Daily\n")
+                with self.assertRaises(VaultArchiveError):
+                    verify_backup(archive)
+
     def test_backup_detects_same_size_edit_and_preserves_previous_archive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
