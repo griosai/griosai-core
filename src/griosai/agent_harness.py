@@ -7192,7 +7192,9 @@ def compare_agent_experiment(
         comparison_path,
         json.dumps(payload, indent=2, sort_keys=True) + "\n",
     )
-    written_report = write_unique_text(report_path, _render_comparison_report(payload))
+    written_report = write_unique_text(
+        report_path, _render_comparison_report(payload, duplicate_run_warning=_duplicate_run_warning(outcomes))
+    )
     return AgentComparisonResult(
         experiment=experiment_slug,
         comparison_id=comparison_id,
@@ -7450,7 +7452,9 @@ def decide_agent_experiment(
         decision_path,
         json.dumps(payload, indent=2, sort_keys=True) + "\n",
     )
-    written_report = write_unique_text(report_path, _render_decision_report(payload))
+    written_report = write_unique_text(
+        report_path, _render_decision_report(payload, duplicate_run_warning=_duplicate_run_warning(compared_outcomes))
+    )
     return AgentDecisionResult(
         experiment=experiment_slug,
         decision_id=decision_id,
@@ -7901,7 +7905,9 @@ def write_agent_leaderboard(
         leaderboard_path,
         json.dumps(payload, indent=2, sort_keys=True) + "\n",
     )
-    written_report = write_unique_text(report_path, _render_leaderboard_report(payload))
+    written_report = write_unique_text(
+        report_path, _render_leaderboard_report(payload, duplicate_run_warning=_duplicate_run_warning(outcomes))
+    )
     return AgentLeaderboardResult(
         experiment=experiment_slug,
         leaderboard_id=leaderboard_id,
@@ -17425,6 +17431,24 @@ def _retry_plan_run(
         "replica": _positive_int(replica, field="replica"),
         "retry_of_run_id": replacement.get("retry_of_run_id"),
     }
+
+
+def _duplicate_run_warning(outcomes: list[dict[str, object]]) -> str | None:
+    """Describe the loaded evidence in Markdown without changing the saved decision inputs."""
+    seen: set[str] = set()
+    logged = 0
+    for outcome in outcomes:
+        run_id = outcome.get("run_id")
+        if isinstance(run_id, str) and run_id.strip():
+            seen.add(run_id)
+            logged += 1
+    if logged == len(seen):
+        return None
+    runs = "run" if len(seen) == 1 else "runs"
+    return (
+        f"Repeated run IDs can inflate sample counts. These inputs contain {logged} logged outcomes "
+        f"for {len(seen)} distinct {runs}. Agent status uses the latest result per run."
+    )
 
 
 def _latest_outcomes_by_run(outcomes: list[dict[str, object]]) -> dict[str, dict[str, object]]:

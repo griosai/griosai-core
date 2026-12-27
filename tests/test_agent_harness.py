@@ -830,6 +830,43 @@ class AgentHarnessTests(unittest.TestCase):
                 self.assertEqual(experiment["failed_outcomes"], failed)
                 self.assertEqual(sum(v["primary_metric_count"] for v in experiment["variant_summaries"]), 0)
 
+    def test_repeated_run_warning_is_scoped_to_report_inputs_and_markdown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = ensure_vault(Path(tmp) / "vault")
+            plan = create_agent_matrix_plan(vault, AGENT_CONFIG, subject_key="fixture", lanes=("scout",))
+            batch = {
+                run.variant_id: {"run_id": run.run_id, "metrics": {"quality": 0.5}, "status": "succeeded"}
+                for run in plan.runs
+            }
+            inputs = {"experiment": "cross-model-agent", "baseline_variant_id": "claude-primary"}
+            marker = "Repeated run IDs"
+            original = {}
+
+            def check(rows, all_counts, pair_counts):
+                ingest_agent_results(vault, {"results": rows})
+                comparison = compare_agent_experiment(vault, **inputs)
+                decision = decide_agent_experiment(vault, candidate_variant_id="openai-backup", **inputs)
+                leaderboard = write_agent_leaderboard(vault, **inputs)
+                for result, expected in ((comparison, all_counts), (decision, pair_counts), (leaderboard, all_counts)):
+                    markdown = result.report_path.read_text()
+                    original[result.report_path] = markdown
+                    self.assertNotIn(marker, result.path.read_text())
+                    self.assertNotIn(marker, json.dumps(result.as_dict()))
+                    self.assertEqual(markdown.count(marker), int(expected is not None))
+                    if expected:
+                        self.assertIn(expected, markdown)
+                        self.assertLess(markdown.index(marker), markdown.index("Experiment:"))
+                        for row in rows:
+                            self.assertNotIn(row["run_id"], markdown)
+
+            check(list(batch.values()), None, None)
+            # An unrelated variant is outside the decision pair.
+            check([batch["ollama-local"]], "4 logged outcomes for 3 distinct runs", None)
+            changed = {**batch["openai-backup"], "metrics": {"quality": 0.8}}
+            check([changed], "5 logged outcomes for 3 distinct runs", "3 logged outcomes for 2 distinct runs")
+            for path, text in original.items():
+                self.assertEqual(path.read_text(), text)
+
     def test_comparison_reports_pairwise_confidence_without_raw_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             vault = ensure_vault(Path(tmp) / "vault")

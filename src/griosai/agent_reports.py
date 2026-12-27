@@ -695,7 +695,9 @@ def _render_loop_report(payload: Mapping[str, object]) -> str:
     return "\n".join(lines)
 
 
-def _render_comparison_report(payload: Mapping[str, object]) -> str:
+def _render_comparison_report(
+    payload: Mapping[str, object], *, duplicate_run_warning: str | None = None
+) -> str:
     experiment = payload["experiment"]
     metric = payload["primary_metric"]
     policy = payload["policy"]
@@ -713,6 +715,7 @@ def _render_comparison_report(payload: Mapping[str, object]) -> str:
         "",
         "# Agent Harness Comparison",
         "",
+        *([f"> {duplicate_run_warning}", ""] if duplicate_run_warning else []),
         f"Experiment: {escape(_single_line(str(experiment['name'])))}",
         f"Primary metric: {escape(_single_line(str(metric['name'])))} "
         f"({escape(_single_line(str(metric['direction'])))})",
@@ -871,7 +874,9 @@ def _render_balance_report(payload: Mapping[str, object]) -> str:
     return "\n".join(lines)
 
 
-def _render_decision_report(payload: Mapping[str, object]) -> str:
+def _render_decision_report(
+    payload: Mapping[str, object], *, duplicate_run_warning: str | None = None
+) -> str:
     experiment = payload["experiment"] if isinstance(payload.get("experiment"), dict) else {}
     metric = payload["primary_metric"] if isinstance(payload.get("primary_metric"), dict) else {}
     policy = payload["policy"] if isinstance(payload.get("policy"), dict) else {}
@@ -904,6 +909,7 @@ def _render_decision_report(payload: Mapping[str, object]) -> str:
         "",
         "# Agent Harness Decision",
         "",
+        *([f"> {duplicate_run_warning}", ""] if duplicate_run_warning else []),
         f"Experiment: {escape(_single_line(str(experiment.get('name') or experiment.get('slug') or '')))}",
         f"Status: {escape(_single_line(str(payload['decision_status'])))}",
         f"Decision: {escape(_single_line(str(payload['decision'])))}",
@@ -1595,7 +1601,9 @@ def _render_pipeline_advance_report(payload: Mapping[str, object]) -> str:
     return rendered.replace("# Agent Harness Pipeline", "# Agent Harness Pipeline Advance", 1)
 
 
-def _render_leaderboard_report(payload: Mapping[str, object]) -> str:
+def _render_leaderboard_report(
+    payload: Mapping[str, object], *, duplicate_run_warning: str | None = None
+) -> str:
     experiment = payload["experiment"] if isinstance(payload.get("experiment"), dict) else {}
     metric = payload["primary_metric"] if isinstance(payload.get("primary_metric"), dict) else {}
     summary = payload["summary"] if isinstance(payload.get("summary"), dict) else {}
@@ -1613,6 +1621,7 @@ def _render_leaderboard_report(payload: Mapping[str, object]) -> str:
         "",
         "# Agent Harness Leaderboard",
         "",
+        *([f"> {duplicate_run_warning}", ""] if duplicate_run_warning else []),
         f"Experiment: {escape(_single_line(str(experiment.get('name') or experiment.get('slug') or '')))}",
         f"Status: {escape(_single_line(str(payload['leaderboard_status'])))}",
         f"Baseline: {escape(_single_line(str(payload.get('baseline_variant_id') or '')))}",
