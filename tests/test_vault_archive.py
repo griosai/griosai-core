@@ -1,3 +1,4 @@
+import errno
 import io
 import hashlib
 import json
@@ -5,7 +6,7 @@ import os
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,6 +24,68 @@ from griosai.vault_archive import (
 
 
 class VaultArchiveTests(unittest.TestCase):
+    def test_restore_progress_on_publication_failure(self) -> None:
+        for overwrite in (False, True):
+            for failed in (0, 1):
+                with self.subTest(overwrite=overwrite, failed=failed), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    archive = backup_vault(_sample_vault(root / "source"), output_path=root / "test.zip")
+                    target = ensure_vault(root / "target")
+                    flags = ["--overwrite"] if overwrite else []
+                    files = [target / name for name in ("notes/daily.md", "dashboards/daily.html", "images/pixel.png")]
+                    if overwrite:
+                        for path in files:
+                            path.write_bytes(b"existing")
+                    publish = vault_archive._publish
+                    failure = OSError(errno.ENOSPC, "synthetic storage error")
+
+                    def interrupt(staged, destination, *, overwrite):
+                        if destination == files[failed]:
+                            raise failure
+                        publish(staged, destination, overwrite=overwrite)
+
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with patch.object(vault_archive, "_publish", interrupt), redirect_stdout(stdout), redirect_stderr(stderr):
+                        result = main(["restore", str(archive.archive_path), "--vault", str(target), *flags])
+                    self.assertEqual(result, 1)
+                    self.assertEqual(stdout.getvalue(), "")
+                    lines = stderr.getvalue().splitlines()
+                    self.assertEqual(lines[0], f"error: {failure}")
+                    self.assertEqual(len(lines), 1 + failed)
+                    if failed:
+                        self.assertIn("1 of 3 files written", lines[1])
+                        self.assertNotIn(str(target), lines[1])
+                        self.assertNotIn("daily", lines[1])
+                        self.assertEqual(files[0].read_bytes(), b"# Daily\n")
+                    for path in files[failed:]:
+                        if overwrite:
+                            self.assertEqual(path.read_bytes(), b"existing")
+                        else:
+                            self.assertFalse(path.exists())
+
+    def test_restore_progress_on_last_cleanup_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = backup_vault(_sample_vault(root / "source"), output_path=root / "test.zip")
+            target = ensure_vault(root / "target")
+            unlink = Path.unlink
+
+            def cleanup(path, **kwargs):
+                if path.parent == target / "images" and path.name.startswith(".stage."):
+                    raise OSError("synthetic cleanup error")
+                unlink(path, **kwargs)
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(Path, "unlink", cleanup), redirect_stdout(stdout), redirect_stderr(stderr):
+                result = main(["restore", str(archive.archive_path), "--vault", str(target)])
+            self.assertEqual(result, 1)
+            self.assertEqual(stdout.getvalue(), "")
+            error, warning = stderr.getvalue().splitlines()
+            self.assertEqual(error, "error: synthetic cleanup error")
+            self.assertIn("3 of 3 files written", warning)
+            self.assertNotIn("partial", warning.lower())
+            self.assertEqual((target / "images" / "pixel.png").read_bytes(), b"png")
+
     def test_backup_does_not_initialize_a_missing_source(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

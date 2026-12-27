@@ -6,6 +6,8 @@ import os
 import tempfile
 import unicodedata
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -165,6 +167,7 @@ def restore_vault(
         raise FileNotFoundError(f"Backup archive not found: {archive_file}")
 
     vault = ensure_vault(vault_dir)
+    written = 0
     try:
         with zipfile.ZipFile(archive_file, mode="r") as archive:
             manifest = _read_manifest(archive)
@@ -186,10 +189,22 @@ def restore_vault(
                 digest = hashlib.sha256(data).hexdigest()
                 if digest != record["sha256"]:
                     raise VaultArchiveError(f"Backup digest mismatch for {record['path']}")
-                _atomic_write(_restore_target(vault, record["path"]), data, overwrite=overwrite)
+                target = _restore_target(vault, record["path"])
+                with _staged_restore_file(target, data) as staged:
+                    _publish(staged, target, overwrite=overwrite)
+                    # Publication is complete even if removing the staging link fails.
+                    written += 1
                 total_bytes += len(data)
-    except zipfile.BadZipFile as exc:
-        raise VaultArchiveError("Backup archive is not a valid zip file") from exc
+    except Exception as exc:
+        error = VaultArchiveError("Backup archive is not a valid zip file") if isinstance(exc, zipfile.BadZipFile) else exc
+        if written:
+            try:
+                error._restore_partial_counts = (written, len(file_records))
+            except (AttributeError, TypeError):
+                pass
+        if error is not exc:
+            raise error from exc
+        raise
 
     return RestoreResult(
         vault_dir=vault,
@@ -434,7 +449,8 @@ def _publish(staged: Path, destination: Path, *, overwrite: bool) -> None:
         os.link(staged, destination)
 
 
-def _atomic_write(path: Path, data: bytes, *, overwrite: bool) -> None:
+@contextmanager
+def _staged_restore_file(path: Path, data: bytes) -> Iterator[Path]:
     temp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -445,7 +461,7 @@ def _atomic_write(path: Path, data: bytes, *, overwrite: bool) -> None:
         ) as handle:
             temp_path = Path(handle.name)
             handle.write(data)
-        _publish(temp_path, path, overwrite=overwrite)
+        yield temp_path
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)

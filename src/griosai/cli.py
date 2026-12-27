@@ -3887,10 +3887,16 @@ def _format_cli_error(exc: BaseException) -> str:
     else:
         message = str(exc).strip() or exc.__class__.__name__
     lines = message.splitlines() or [exc.__class__.__name__]
-    return "\n".join(
+    formatted = "\n".join(
         f"error: {line}" if index == 0 else f"       {line}"
         for index, line in enumerate(lines)
     )
+    counts = getattr(exc, "_restore_partial_counts", None)
+    if counts:
+        written, total = counts
+        status = "Partial restore" if written < total else "Restore did not finish cleanly"
+        formatted += f"\nwarning: {status}. {written} of {total} files written. Check the vault before retrying."
+    return formatted
 
 
 if __name__ == "__main__":
