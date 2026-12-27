@@ -217,6 +217,30 @@ class VaultArchiveTests(unittest.TestCase):
             self.assertEqual(verified.file_count, 3)
             self.assertEqual(verified.total_bytes, archive.total_bytes)
 
+    def test_restore_preserves_long_dashboard_names(self) -> None:
+        for length in (242, 255):
+            for overwrite in (False, True):
+                with self.subTest(length=length, overwrite=overwrite), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    source = ensure_vault(root / "source")
+                    name = "x" * (length - len(".html")) + ".html"
+                    data = b"<h1>Report</h1>"
+                    (source / "dashboards" / name).write_bytes(data)
+                    archive = backup_vault(source, output_path=root / "copy.zip")
+                    self.assertTrue(verify_backup(archive.archive_path).ok)
+                    restored = ensure_vault(root / "restored")
+                    target = restored / "dashboards" / name
+                    if overwrite:
+                        target.write_bytes(b"previous")
+
+                    result = restore_vault(archive.archive_path, vault_dir=restored, overwrite=overwrite)
+
+                    self.assertEqual(result.file_count, 1)
+                    self.assertEqual(result.overwritten_count, int(overwrite))
+                    self.assertEqual(result.total_bytes, len(data))
+                    self.assertEqual(target.read_bytes(), data)
+                    self.assertEqual(list(target.parent.iterdir()), [target])
+
     def test_backup_allocates_unique_archive_without_clobbering(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

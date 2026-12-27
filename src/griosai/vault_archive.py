@@ -423,7 +423,7 @@ def _atomic_write(path: Path, data: bytes, *, overwrite: bool) -> None:
     temp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            prefix=f".{path.name}.",
+            prefix=".stage.",
             suffix=".tmp",
             dir=path.parent,
             delete=False,
