@@ -49,6 +49,7 @@ class RestoreResult:
     file_count: int
     total_bytes: int
     overwritten_count: int
+    skipped_count: int = 0
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -56,6 +57,7 @@ class RestoreResult:
             "file_count": self.file_count,
             "total_bytes": self.total_bytes,
             "overwritten_count": self.overwritten_count,
+            "skipped_count": self.skipped_count,
         }
 
 
@@ -139,12 +141,11 @@ def verify_backup(archive_path: Path) -> VerifyResult:
     except zipfile.BadZipFile as exc:
         raise VaultArchiveError("Backup archive is not a valid zip file") from exc
 
-    skipped = manifest.get("skipped", [])
     return VerifyResult(
         archive_path=archive_file,
         file_count=len(file_records),
         total_bytes=sum(record["size"] for record in file_records),
-        skipped_count=len(skipped) if isinstance(skipped, list) else 0,
+        skipped_count=len(manifest.get("skipped", [])),
     )
 
 
@@ -211,6 +212,7 @@ def restore_vault(
         file_count=len(file_records),
         total_bytes=total_bytes,
         overwritten_count=overwritten,
+        skipped_count=len(manifest.get("skipped", [])),
     )
 
 
@@ -305,6 +307,8 @@ def _read_manifest(archive: zipfile.ZipFile) -> dict[str, Any]:
         raise VaultArchiveError("Backup manifest must be a JSON object")
     if parsed.get("schema") != BACKUP_SCHEMA:
         raise VaultArchiveError("Backup manifest schema is not supported")
+    if "skipped" in parsed and not isinstance(parsed["skipped"], list):
+        raise VaultArchiveError("Backup manifest skipped entries must be a list")
     return parsed
 
 

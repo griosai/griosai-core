@@ -50,6 +50,12 @@ griosai verify-backup ~/Backups/griosai-vault-20260530T120000Z.zip
 
 The command reads every archived file and verifies the manifest hashes.
 
+Backup, verification and restore all report `skipped_count`. It counts
+entries the backup left out, such as symlinks and oversized files.
+A restore with zero files and a positive skipped count recovered no
+content. Older manifests without a skipped list report zero recorded
+omissions. A malformed list field stops the restore before file publication.
+
 ```bash
 griosai restore ~/Backups/griosai-vault-20260530T120000Z.zip \
   --vault ~/GriosAI-vault-restored
@@ -62,6 +68,10 @@ griosai restore ~/Backups/griosai-vault-20260530T120000Z.zip \
   --vault ~/GriosAI-vault-restored \
   --overwrite
 ```
+
+Restoring into an existing vault leaves unrelated files in place. An older
+lineage manifest can still refer to a file you replaced. Check the resulting
+vault with `griosai lineage-verify --vault ~/GriosAI-vault-restored`.
 
 ## Safety Checks
 

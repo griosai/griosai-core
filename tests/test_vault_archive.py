@@ -476,6 +476,50 @@ class VaultArchiveTests(unittest.TestCase):
             self.assertEqual(result.skipped_count, 1)
             with zipfile.ZipFile(result.archive_path) as handle:
                 self.assertNotIn("notes/outside.md", handle.namelist())
+            self.assertEqual(verify_backup(result.archive_path).skipped_count, 1)
+            restored = root / "restored"
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(["restore", str(result.archive_path), "--vault", str(restored)]), 0)
+            self.assertEqual(json.loads(output.getvalue())["skipped_count"], 1)
+            self.assertNotIn("outside.md", output.getvalue())
+            self.assertFalse((restored / "notes" / "outside.md").is_symlink())
+
+    def test_restore_distinguishes_only_skipped_from_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault = ensure_vault(root / "source")
+            (vault / "notes" / "large.md").write_bytes(b"12345")
+            with patch.object(vault_archive, "MAX_BACKUP_FILE_BYTES", 4):
+                backup = backup_vault(vault, output_path=root / "source.zip")
+            self.assertEqual(backup.skipped_count, 1)
+            restored = restore_vault(backup.archive_path, vault_dir=root / "target")
+            self.assertEqual(restored.file_count, 0)
+            self.assertEqual(restored.skipped_count, 1)
+            self.assertEqual(restored.as_dict()["skipped_count"], 1)
+
+    def test_legacy_or_malformed_skip_inventory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            body = b"note"
+            record = {"path": "notes/n.md", "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+            for i, fields in enumerate(({}, {"skipped": None}, {"skipped": "one"}, {"skipped": {}})):
+                with self.subTest(fields=fields):
+                    archive = root / f"{i}.zip"
+                    target = root / f"target-{i}"
+                    with zipfile.ZipFile(archive, "w") as handle:
+                        manifest = {"schema": BACKUP_SCHEMA, "files": [record], **fields}
+                        handle.writestr(BACKUP_MANIFEST, json.dumps(manifest))
+                        handle.writestr("notes/n.md", body)
+                    if fields:
+                        with self.assertRaisesRegex(VaultArchiveError, "skipped"):
+                            verify_backup(archive)
+                        with self.assertRaisesRegex(VaultArchiveError, "skipped"):
+                            restore_vault(archive, vault_dir=target)
+                        self.assertFalse((target / "notes" / "n.md").exists())
+                    else:
+                        self.assertEqual(verify_backup(archive).skipped_count, 0)
+                        self.assertEqual(restore_vault(archive, vault_dir=target).skipped_count, 0)
 
     def test_cli_backup_and_restore_emit_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -506,6 +550,7 @@ class VaultArchiveTests(unittest.TestCase):
                 )
             restore = json.loads(output.getvalue())
             self.assertEqual(restore["file_count"], 3)
+            self.assertEqual(restore["skipped_count"], 0)
             self.assertTrue((restored / "notes" / "daily.md").exists())
 
 
