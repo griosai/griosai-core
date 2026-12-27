@@ -734,6 +734,102 @@ class AgentHarnessTests(unittest.TestCase):
             self.assertTrue(promotion.payload["evidence"]["under_sampled_variants"])
             self.assertFalse(promotion.payload["patch"]["operations"])
 
+    def test_redelivered_results_count_once_for_evidence_and_keep_all_usage(self) -> None:
+        config = {**AGENT_CONFIG, "variants": AGENT_CONFIG["variants"][:2], "min_trials_per_variant": 2}
+        for delivery in ("same-batch", "replay", "interrupted"):
+            with self.subTest(delivery=delivery), tempfile.TemporaryDirectory() as tmp:
+                vault = ensure_vault(Path(tmp) / "vault")
+                plan = create_agent_matrix_plan(vault, config, subject_key="first", lanes=("scout",))
+                batch = [
+                    {"run_id": run.run_id, "status": "succeeded", "metrics": {"quality": value},
+                     "usage": {"total_tokens": 10}}
+                    for run, value in zip(plan.runs, (0.9, 0.5), strict=True)
+                ]
+                if delivery == "interrupted":
+                    write = agent_harness_module.write_unique_text
+
+                    def stop_at_report(path, content):
+                        if path.parent.name == "_reports":
+                            raise KeyboardInterrupt
+                        return write(path, content)
+
+                    with patch.object(agent_harness_module, "write_unique_text", stop_at_report):
+                        with self.assertRaises(KeyboardInterrupt):
+                            ingest_agent_results(vault, {"results": batch})
+                elif delivery == "replay":
+                    ingest_agent_results(vault, {"results": batch})
+                ingest_agent_results(vault, {"results": batch * (2 if delivery == "same-batch" else 1)})
+
+                experiment = "cross-model-agent"
+                root = vault / "agent-runs" / experiment / "outcomes"
+                files = {p: p.read_bytes() for p in root.glob("*.json")}
+                self.assertEqual(len(files), 4)
+                for report in (summarize_agent_harness(vault), write_agent_dashboard(vault)):
+                    summary = report.payload["summary"]
+                    self.assertEqual(summary["runs"], 2)
+                    self.assertEqual(summary["outcomes"], 2)
+                    self.assertEqual(summary["raw_outcomes"], 4)
+                    variants = report.payload["experiments"][0]["variant_summaries"]
+                    self.assertEqual([row["trials"] for row in variants], [1, 1])
+                    self.assertEqual([row["usage"]["total_tokens_total"] for row in variants], [20, 20])
+                    self.assertEqual([row["primary_metric_count"] for row in variants], [1, 1])
+                    self.assertIn("4 logged outcomes for 2 distinct runs", report.path.read_text())
+                budget = budget_agent_harness(vault, experiment=experiment).payload["summary"]
+                self.assertEqual((budget["outcome_count"], budget["total_tokens"]), (4, 40))
+                self.assertEqual(files, {p: p.read_bytes() for p in root.glob("*.json")})
+                audit = audit_agent_harness(vault).payload
+                self.assertNotIn("outcome-conflict", {row["code"] for row in audit["findings"]})
+
+                second = create_agent_matrix_plan(vault, config, subject_key="second", lanes=("scout",))
+                ingest_agent_results(vault, {"results": [
+                    {**row, "run_id": run.run_id} for row, run in zip(batch, second.runs, strict=True)
+                ]})
+                distinct = summarize_agent_harness(vault).payload
+                self.assertEqual(distinct["summary"]["outcomes"], 4)
+                self.assertEqual(distinct["summary"]["raw_outcomes"], 6)
+                variants = distinct["experiments"][0]["variant_summaries"]
+                self.assertEqual([row["primary_metric_count"] for row in variants], [2, 2])
+
+    def test_latest_failed_outcome_supersedes_success_and_warns_in_audit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = ensure_vault(Path(tmp) / "vault")
+            plan = create_agent_plan(vault, AGENT_CONFIG, subject_key="latest", lanes=("scout",))
+            run = plan.runs[0]
+            for second, (status, metrics) in enumerate([("succeeded", {"quality": 0.9}), ("failed", {})]):
+                with patch.object(agent_harness_module, "_now", return_value=f"2026-01-01T00:00:0{second}+00:00"):
+                    log_agent_outcome(vault, run_id=run.run_id, status=status, metrics=metrics)
+            status = summarize_agent_harness(vault).payload["experiments"][0]
+            self.assertEqual(status["plans"][0]["failed_runs"], 1)
+            self.assertEqual(status["outcome_count"], 1)
+            self.assertEqual(status["failed_outcomes"], 1)
+            dashboard = write_agent_dashboard(vault).payload["experiments"][0]
+            for report in (dashboard, status):
+                row = next(v for v in report["variant_summaries"] if v["variant_id"] == run.variant_id)
+                self.assertEqual((row["trials"], row["failures"], row["primary_metric_count"]), (1, 1, 0))
+            audit = audit_agent_harness(vault)
+            self.assertFalse(audit.failed)
+            self.assertIn("outcome-conflict", {row["code"] for row in audit.payload["findings"]})
+
+    def test_status_tied_outcomes_use_plan_order_and_keep_empty_metrics_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = ensure_vault(Path(tmp) / "vault")
+            plan = create_agent_plan(vault, AGENT_CONFIG, subject_key="tie", lanes=("scout",))
+            run = plan.runs[0]
+            with patch.object(agent_harness_module, "_now", return_value="2026-01-01T00:00:00+00:00"):
+                ingest_agent_results(vault, {"results": [
+                    {"run_id": run.run_id, "metrics": {}},
+                    {"run_id": run.run_id, "metrics": {}, "status": "failed"},
+                ]})
+            paths = sorted((vault / "agent-runs" / "cross-model-agent" / "outcomes").glob("*.json"))
+            self.assertEqual(len(paths), 2)
+            failed = int(json.loads(paths[-1].read_text())["status"] == "failed")
+            for report in (summarize_agent_harness(vault), write_agent_dashboard(vault)):
+                experiment = report.payload["experiments"][0]
+                self.assertEqual(experiment["outcome_count"], 1)
+                self.assertEqual(experiment["plans"][0]["failed_runs"], failed)
+                self.assertEqual(experiment["failed_outcomes"], failed)
+                self.assertEqual(sum(v["primary_metric_count"] for v in experiment["variant_summaries"]), 0)
+
     def test_comparison_reports_pairwise_confidence_without_raw_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             vault = ensure_vault(Path(tmp) / "vault")

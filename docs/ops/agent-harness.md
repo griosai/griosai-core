@@ -1274,6 +1274,16 @@ Use `agent-status` to get an operator view across experiments:
 griosai agent-status --vault ~/GriosAI-vault --json
 ```
 
+Status and dashboard scoreboards count the latest outcome per `run_id`.
+Equal `logged_at` values use the last filename in sorted order, as in plan status.
+The JSON summary distinguishes `outcomes` (distinct runs with results) from
+`raw_outcomes` (all logged results). Usage includes every delivery. An explicit
+retry with its own run ID counts separately.
+
+If the counts differ, check the run IDs before relying on a saved comparison.
+Comparisons can count repeated deliveries as separate samples. `agent-audit`
+warns when results for one run disagree on status or metrics.
+
 The status report inventories run counts, plans, pipelines, arenas, judge panels, claims, holds, work packets,
 dispatches, orchestrations, capacity reports, SLO reports, model mix reports, cycles, loops, leaderboards, config proposals, snapshots, decisions, memories, curricula,
 allocations, routes, scorecards, outcomes, ingests, merges, gates, quorums,

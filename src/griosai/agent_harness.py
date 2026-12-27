@@ -10433,7 +10433,7 @@ def _experiment_status(vault: Path, root: Path) -> dict[str, object]:
     budget_reports = _budget_reports_for_experiment(vault, root.name)
     dashboard_reports = _dashboard_reports_for_experiment(vault, root.name)
     orchestration_reports = _orchestration_reports_for_experiment(vault, root.name)
-    outcomes = _load_outcome_records(root)
+    raw_outcomes = _load_outcome_records(root)
     merges = _load_schema_records(root, "merges", AGENT_MERGE_SCHEMA)
     claims = _load_schema_records(root, "claims", AGENT_CLAIM_SCHEMA)
     dispatches = _load_schema_records(root, "dispatches", AGENT_DISPATCH_SCHEMA)
@@ -10469,7 +10469,8 @@ def _experiment_status(vault: Path, root: Path) -> dict[str, object]:
     adjudications = _load_schema_records(root, "adjudications", AGENT_ADJUDICATION_SCHEMA)
     latest_run = runs[-1] if runs else None
     spec = _spec_from_run(latest_run) if latest_run is not None else None
-    outcomes_by_run = _latest_outcomes_by_run(outcomes)
+    outcomes_by_run = _latest_outcomes_by_run(raw_outcomes)
+    outcomes = list(outcomes_by_run.values())
     now = _utc_now()
     active_claims = _active_claims_by_run(claims, heartbeats=heartbeats, now=now)
     active_holds = _active_agent_holds(root, scopes=("all",), now=now)
@@ -10484,6 +10485,14 @@ def _experiment_status(vault: Path, root: Path) -> dict[str, object]:
         for plan in plans
     ]
     variant_summaries = _variant_summaries(spec, outcomes) if spec else []
+    if len(outcomes) != len(raw_outcomes):
+        # Usage accounts for every logged event, even when a later observation supersedes it.
+        for summary in variant_summaries:
+            usage = _usage_summary(
+                [row for row in raw_outcomes if _outcome_variant_id(row) == summary["variant_id"]]
+            )
+            if usage:
+                summary["usage"] = usage
     pending = sum(int(item["pending_runs"]) for item in plan_statuses)
     claimed = sum(int(item["claimed_runs"]) for item in plan_statuses)
     heartbeats_by_claim = _latest_heartbeats_by_claim(heartbeats)
@@ -10542,6 +10551,7 @@ def _experiment_status(vault: Path, root: Path) -> dict[str, object]:
         "dashboard_report_count": len(dashboard_reports),
         "orchestration_report_count": len(orchestration_reports),
         "outcome_count": len(outcomes),
+        "raw_outcome_count": len(raw_outcomes),
         "merge_count": len(merges),
         "claim_count": len(claims),
         "dispatch_count": len(dispatches),
@@ -10771,6 +10781,7 @@ def _agent_scope_summary(
         "pipelines": sum(int(item["pipeline_count"]) for item in experiments),
         "pipeline_advances": sum(int(item["pipeline_advance_count"]) for item in experiments),
         "outcomes": sum(int(item["outcome_count"]) for item in experiments),
+        "raw_outcomes": sum(int(item["raw_outcome_count"]) for item in experiments),
         "merges": sum(int(item["merge_count"]) for item in experiments),
         "claims": sum(int(item["claim_count"]) for item in experiments),
         "dispatches": sum(int(item["dispatch_count"]) for item in experiments),
@@ -10872,6 +10883,12 @@ def _status_recommendations(experiments: list[dict[str, object]]) -> list[str]:
         return ["Create an agent run or parallel plan before requesting status."]
     for experiment in experiments:
         name = str(experiment["experiment"])
+        if experiment["raw_outcome_count"] != experiment["outcome_count"]:
+            recommendations.append(
+                f"{name} has {experiment['raw_outcome_count']} logged outcomes for "
+                f"{experiment['outcome_count']} distinct runs. Status uses the latest result per run. "
+                "Check repeated run IDs before relying on a comparison winner."
+            )
         if int(experiment.get("active_hold_count") or 0):
             recommendations.append(f"{name}: release active agent holds before dispatch, promotion, or rollout.")
         if int(experiment.get("active_quarantine_count") or 0):
@@ -11145,6 +11162,8 @@ def _audit_experiment(vault: Path, root: Path) -> dict[str, object]:
         for record in records:
             findings.extend(_audit_record_privacy(experiment, artifact_type, record))
 
+    outcomes_by_run = _latest_outcomes_by_run(outcomes)
+    conflicts: set[str] = set()
     for outcome in outcomes:
         run_id = outcome.get("run_id")
         if not isinstance(run_id, str) or run_id not in run_ids:
@@ -11156,6 +11175,19 @@ def _audit_experiment(vault: Path, root: Path) -> dict[str, object]:
                     f"Outcome references an unknown run: {run_id}",
                 )
             )
+            continue
+        latest = outcomes_by_run.get(run_id)
+        if latest and any(outcome.get(field) != latest.get(field) for field in ("status", "metrics")):
+            conflicts.add(run_id)
+    if conflicts:
+        findings.append(
+            _audit_finding(
+                "warn",
+                "outcome-conflict",
+                experiment,
+                f"{len(conflicts)} run(s) have conflicting statuses or metrics. Status uses the latest result.",
+            )
+        )
     for suite in suites:
         plan_refs = suite.get("plans")
         if not isinstance(plan_refs, list):
@@ -11424,7 +11456,6 @@ def _audit_experiment(vault: Path, root: Path) -> dict[str, object]:
                     )
                 )
 
-    outcomes_by_run = _latest_outcomes_by_run(outcomes)
     for plan in plans:
         plan_id = str(plan.get("plan_id") or "")
         try:
