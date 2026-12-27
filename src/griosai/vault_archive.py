@@ -81,10 +81,18 @@ def backup_vault(
     output_path: Path | None = None,
     overwrite: bool = False,
 ) -> BackupResult:
-    vault = ensure_vault(vault_dir)
+    vault = vault_dir.expanduser().resolve()
+    if not vault.is_dir():
+        raise VaultArchiveError("Backup source must be an existing vault directory")
     destination = _backup_destination(vault, output_path=output_path, overwrite=overwrite)
     files, skipped = _collect_vault_files(vault)
     manifest = _manifest(vault, files=files, skipped=skipped)
+    # A missing mount, skipped files or an interrupted restore can leave an
+    # apparently valid snapshot with no recoverable content. Allow a new copy,
+    # retaining all files, but never replace another archive with it.
+    can_replace = overwrite and any(
+        item["size"] and not Path(str(item["archive_path"])).match(".stage.*.tmp") for item in files
+    )
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     # A note can change between inventory and compression. Keep an existing
@@ -97,7 +105,14 @@ def backup_vault(
             for item in files:
                 archive.write(item["path"], arcname=item["archive_path"])
         verify_backup(written)
-        _publish(written, destination, overwrite=overwrite)
+        try:
+            _publish(written, destination, overwrite=can_replace)
+        except FileExistsError as exc:
+            if overwrite and not can_replace:
+                raise VaultArchiveError(
+                    "No non-empty files outside restore staging names. Choose a new output path."
+                ) from exc
+            raise
     finally:
         written.unlink(missing_ok=True)
 

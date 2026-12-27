@@ -23,6 +23,58 @@ from griosai.vault_archive import (
 
 
 class VaultArchiveTests(unittest.TestCase):
+    def test_backup_does_not_initialize_a_missing_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = root / "missing"
+            for overwrite in (False, True):
+                with self.assertRaisesRegex(VaultArchiveError, "source"):
+                    backup_vault(missing, output_path=root / "backup.zip", overwrite=overwrite)
+                self.assertFalse(missing.exists())
+                self.assertFalse((root / "backup.zip").exists())
+
+    def test_empty_sources_preserve_existing_backup_but_allow_new_snapshots(self) -> None:
+        for kind in ("empty", "skipped", "zero", "stage"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                target = root / "snapshot.zip"
+                backup_vault(_sample_vault(root / "old"), output_path=target)
+                original = target.read_bytes()
+                source = root / "new"
+                notes = source / "notes"
+                notes.mkdir(parents=True)
+                if kind == "skipped":
+                    (notes / "link").symlink_to(target)
+                elif kind == "zero":
+                    (notes / "blank.md").touch()
+                elif kind == "stage":
+                    (notes / ".stage.abcdefgh.tmp").write_text("interrupted")
+                with self.assertRaisesRegex(VaultArchiveError, "new output"):
+                    backup_vault(source, output_path=target, overwrite=True)
+                snapshot = backup_vault(source, output_path=target)
+                self.assertEqual(verify_backup(snapshot.archive_path).file_count, int(kind in ("zero", "stage")))
+                self.assertEqual(target.read_bytes(), original)
+                self.assertEqual(list(source.iterdir()), [notes])
+
+    def test_empty_overwrite_never_replaces_a_late_arrival(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "snapshot.zip"
+            vault = ensure_vault(root / "vault")
+
+            def competing_writer(staged):
+                result = verify_backup(staged)
+                target.write_bytes(b"other backup")
+                return result
+
+            with patch.object(vault_archive, "verify_backup", competing_writer):
+                with self.assertRaisesRegex(VaultArchiveError, "new output"):
+                    backup_vault(vault, output_path=target, overwrite=True)
+            self.assertEqual(target.read_bytes(), b"other backup")
+            self.assertEqual(list(root.glob(".griosai-*.tmp")), [])
+            new = backup_vault(vault, output_path=root / "new.zip", overwrite=True)
+            self.assertEqual(verify_backup(new.archive_path).file_count, 0)
+
     def test_overwrite_restore_refuses_destination_aliases_before_or_after_preflight(self) -> None:
         for parent in (False, True):
             for late in (False, True):

@@ -21,6 +21,12 @@ changed between hashing and copying, retry once editing has stopped.
 With `--overwrite`, the previous archive stays in place until its replacement
 passes verification.
 
+Backup requires an existing source directory and never initializes it.
+If the included files are all empty or named like restore staging files
+(`.stage.*.tmp`), even `--overwrite` preserves an existing archive. This
+also applies when every file was skipped. Choose a new output path to
+save that snapshot. Staging files remain in the snapshot for recovery.
+
 The archive includes files under the standard vault directories:
 
 - `notes/`
