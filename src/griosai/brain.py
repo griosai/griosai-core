@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import secrets
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html import escape
@@ -101,6 +104,33 @@ def write_unique_text(path: Path, content: str, *, encoding: str = "utf-8") -> P
         except FileExistsError:
             continue
     raise FileExistsError(f"Could not allocate a unique path for {path}")
+
+
+def write_unique_dashboard(path: Path, html: str) -> Path:
+    """Publish a complete page without replacing a concurrent writer's chosen name."""
+    staged = path.with_name(f".tmp-{secrets.token_hex(16)}")
+    identity = None
+    try:
+        # Use the same exclusive creation mode and umask as other vault text.
+        with staged.open("x", encoding="utf-8") as handle:
+            identity = os.fstat(handle.fileno())
+            handle.write(html)
+            handle.flush()
+            os.fsync(handle.fileno())
+        for candidate in _unique_candidates(path):
+            if not os.path.samestat(identity, staged.lstat()):
+                raise OSError("Dashboard staging file changed before publication")
+            try:
+                os.link(staged, candidate, follow_symlinks=False)
+            except FileExistsError:
+                continue
+            return candidate
+        raise FileExistsError(f"Could not allocate a unique path for {path}")
+    finally:
+        if identity is not None:
+            with suppress(FileNotFoundError):
+                if os.path.samestat(identity, staged.lstat()):
+                    staged.unlink()
 
 
 def _unique_candidates(path: Path):

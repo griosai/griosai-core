@@ -4,7 +4,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from .brain import AnalysisRecord, ensure_vault, safe_child, slugify, write_unique_text
+from .brain import AnalysisRecord, ensure_vault, safe_child, slugify, write_unique_dashboard
 
 
 def render_dashboard(record: AnalysisRecord) -> str:
@@ -141,7 +141,7 @@ def write_dashboard(
     vault = ensure_vault(vault_dir)
     dashboard_slug = slugify(slug or record.title)
     path = safe_child(vault, "dashboards", f"{dashboard_slug}.html")
-    return write_unique_text(path, render_dashboard(record))
+    return write_unique_dashboard(path, render_dashboard(record))
 
 
 def list_dashboards(vault_dir: Path) -> list[dict[str, str]]:

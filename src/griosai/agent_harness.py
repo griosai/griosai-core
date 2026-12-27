@@ -203,7 +203,7 @@ from .agent_text import (
     format_agent_leaderboard_text,
     format_agent_config_text,
 )
-from .brain import ensure_vault, safe_child, slugify, write_unique_text
+from .brain import ensure_vault, safe_child, slugify, write_unique_dashboard, write_unique_text
 from .privacy import OPENAI_STYLE_KEY_RE
 
 
@@ -5170,7 +5170,7 @@ def write_agent_dashboard(
         report_path,
         json.dumps(payload, indent=2, sort_keys=True) + "\n",
     )
-    written_dashboard = write_unique_text(dashboard_path, _render_agent_dashboard_html(payload))
+    written_dashboard = write_unique_dashboard(dashboard_path, _render_agent_dashboard_html(payload))
     return AgentDashboardResult(
         dashboard_id=dashboard_id,
         path=written_dashboard,
